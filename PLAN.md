@@ -44,17 +44,32 @@ Findings so far: grasp choice must account for travel distance; the residual mus
 at zero and must not control the gripper; shaped distance reward degraded a good baseline.
 Untested: which of gripper-mask vs sparse-reward fixed the collapse (changed together).
 
-## 4b. Paused 2026-12-14 — resume here
-- Both 300k residual runs were stopped before finishing, so neither has final results:
-  `runs/res_zero_300k` (old lenient judge, stopped at about 75%) and
-  `runs/res_strict_300k` (strict judge, stopped early). No `final.zip` in either.
-- Judge is now strict (stable at final step, closed, drift check); baseline under it:
-  static 12/20, drift 14/20, tumble 9/20 (20 episodes, seed offset 10000).
-- Next: rerun `train_residual.py train --steps 300000 --zero-init --sparse --episodes 30
-  --out runs/res_strict_300k` (delete the partial folder first), then compare with
-  `eval --zero`. Optional: check GPU/driver for an Isaac Sim install test.
-- Not yet done: gripper-mask vs sparse-reward ablation, no-contact failure diagnosis,
-  tumble improvement.
+## 4b. Status at handover (2026-12-14) — resume here
+Strict-judge results, 30 episodes/track, same seeds (offset 10000), D-sub connector:
+| Track | Scripted baseline | Residual SAC 300k (`runs/res_strict_300k`, not in git) |
+|---|---|---|
+| static | 18/30 | 17/30 |
+| drift | 21/30 | 13/30 |
+| tumble | 13/30 | 13/30 |
+The residual policy does not beat the baseline (drift is worse, likely beyond noise).
+
+Diagnosis of baseline failures (static/drift, 30 episodes):
+- No-contact stalls: in all 5 static cases inspected (eps 4, 6, 14, 18, 28) the arm is
+  jammed by a link3-link5 self-collision (joint velocity 0 while the controller still
+  commands motion; joints far from limits; TCP stops 0.02-0.06 m short of the standoff
+  goal). Cause is the placeholder arm geometry and the folded home pose (elbow 2.46 rad).
+  Not checked for the other no-contact episodes.
+- Lost objects (static 16/20/29, drift 16): near-singular arm (min singular value <= ~0.001);
+  on static the object is also knocked 0.58-1.02 m away. What hit it is unconfirmed.
+- Scripts used: `diag2.py`, `diag3.py` (scratchpad, not saved in repo).
+
+Next steps, in order:
+1. Fix the jam: try a less folded home pose first (then reshape link geometry, or add a
+   null-space avoidance term). Re-run the baseline on the same 30 seeds to measure it.
+2. Only then retrain the residual (zero-init, sparse). Consider larger scale, dense
+   approach reward, per-track residuals, and saving checkpoints during the run.
+3. Isaac Sim test on the 5060 Ti PC (see section 8); 3050 laptop is likely too small.
+4. Syncro 5 model (URDF/CAD) still needed; arm is a placeholder.
 
 ## 5. Roadmap
 **Phase A — finish sim baseline (now)**
