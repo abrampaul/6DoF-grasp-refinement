@@ -1,0 +1,160 @@
+# 6-DoF Grasp Pose Refinement on Syncro 5 — Project Plan
+
+Last updated: 2026-12-14
+
+## 1. Problem (ISRO research statement)
+"6-DoF grasp pose refinement on Syncro 5". In orbit the target object floats, so the
+cobot must orient itself (full 6-DoF) to grasp it, rather than the object sitting on a
+table. Chosen direction: reinforcement learning on the Syncro 5 arm with a RealSense
+camera providing the object pose.
+
+Assumptions to confirm (not in the repo): exact Syncro 5 kinematics/limits, RealSense
+model, gripper type, which target objects ISRO cares about, ISRO's success metric.
+
+## 2. Approach
+Camera -> 6D pose estimate (noisy, delayed) -> RL policy refines the grasp pose and
+commands the arm -> capture + stable retention.
+
+Pipeline layers:
+1. **Perception**: RealSense RGB-D -> object 6D pose (+ velocity from tracking).
+2. **Policy**: RL (SAC), residual on a scripted resolved-rate controller.
+3. **Control**: joint-velocity commands on the arm, gripper close on grasp.
+
+Rationale for the residual design: pure SAC failed (0/60); the scripted controller gives
+a ~65-80% floor and the residual learns corrections on top, mainly for tumbling targets.
+
+## 3. Simulation testbed (done, in `capture_env/`)
+- MuJoCo + Gymnasium, zero gravity, fixed-base 6-DoF arm + parallel-jaw gripper
+  (placeholder arm, to be replaced by Syncro 5 model).
+- Targets: D-sub DE-9 plug, circular plug (`connectors/`).
+- Motion tracks: static, drift, tumble, fast_tumble (AstroBench-style).
+- Judge: capture_retain — both fingers >= 0.5 N, rel. speed <= 0.02 m/s and 0.2 rad/s,
+  held 1 s.
+- Observation delay supported (`obs_delay_s`) to model camera latency.
+
+## 4. Status (2026-12-14)
+| Item | State |
+|---|---|
+| Scripted baseline (D-sub) | static 16/20, drift 17/20, tumble 8/20 |
+| Pure SAC 300k | failed, 0/60 |
+| Residual SAC, zero-init, gripper masked, sparse reward, 50k check | holds baseline (12/20, 11/20, 6/20) |
+| Residual SAC 300k (`runs/res_zero_300k`) | running |
+
+Findings so far: grasp choice must account for travel distance; the residual must start
+at zero and must not control the gripper; shaped distance reward degraded a good baseline.
+Untested: which of gripper-mask vs sparse-reward fixed the collapse (changed together).
+
+## 5. Roadmap
+**Phase A — finish sim baseline (now)**
+- Evaluate 300k residual vs baseline on identical seeds, 30 episodes/track.
+- Diagnose the 3-4/20 no-contact failures in static/drift.
+- Improve tumble (rotating-frame target or object-avoiding approach).
+- Ablate gripper-mask vs sparse reward.
+- Repeat on circular_plug; try fast_tumble.
+
+**Phase B — realism**
+- Replace placeholder arm with the Syncro 5 model (URDF/MJCF, joint limits, velocity limits).
+- Domain randomisation: object mass/inertia, friction, spawn, spin axes.
+- Perception noise and latency in the observation (pose error, dropouts, delay > 0).
+
+**Phase C — perception**
+- RealSense setup, calibration (hand-eye), pose estimator for the target(s).
+- Replace ground-truth object pose in the policy input with estimator output.
+- Evaluate end-to-end pose-error sensitivity.
+
+**Phase D — hardware**
+- Sim-to-real on Syncro 5 against a floating/suspended target (air-bearing, gantry, or
+  hand-moved target as proxy for zero-g).
+- Safety limits, torque/speed caps, e-stop.
+
+**Phase E — deliverables**
+- Results table vs scripted baseline across tracks; ablations; write-up for ISRO.
+
+## 6. Related work
+Read from abstracts and search summaries only; full texts not read. Details marked
+"not in abstract" still need checking in the papers.
+
+**Benchmark and task definition**
+- *AstroBench: Benchmarking Free-Floating Capture and Space Robotic Manipulation* —
+  Wang, Deng, Lu, Jia, Huang, Zhu (Astroup Lab / HIT), arXiv 2610.31064, 22 Oct 2026.
+  Fixed-base arm capturing loose objects in a spacecraft cabin; four initial-motion
+  tracks; 2 workcells, 9 tasks, 29 task-target combinations, 8,414 Objaverse instances.
+  Existing checkpoints do poorly: frozen pi0.5 DROID captured 2/200 static and 4/200
+  moving targets; a cube-specific ACT policy got 8/10 static and 6/10 moving.
+  Code: https://github.com/AstroUpLab/AstroBench
+  Not in abstract: force/hold/velocity thresholds, track parameters, robot, sim vs real.
+  Repo check (2026-12-14, `astrobench/protocol.py`, protocol version
+  `capture-retain/0.1-draft`, status "draft_uncalibrated"):
+  - Match ours: 0.5 N min finger force, 1.0 s hold, 0.02 m/s and 0.2 rad/s relative
+    speed, 12 s horizon, zero gravity, fixed base, and all four tracks
+    (static 0/0, drift 0.02/0, tumble 0.02/0.5, fast_tumble 0.05/1.0).
+  - Differ, ours is more lenient:
+    1. Success must still hold at the final sample (stable window ends at the 12 s
+       horizon). We stop at the first 1 s hold.
+    2. Extra checks: gripper `closed` true, no forbidden contact, not `escaped`, and
+       relative pose drift within 0.01 m / 0.1 rad of where the stable segment began.
+       We check none of these.
+  - Differ, geometry: linear velocity along world X and angular along world Z, sign from
+    the seed; ours uses random directions. `escaped` uses a task workspace boundary
+    (no number found); ours is |object| > 1.3 m from the tool.
+  - Not found in repo files read: policy action space, observation contents, camera
+    latency, spawn distribution, simulator, baseline results.
+  - The earlier "paper used ~0.2 N" comment in our code is not supported by the repo;
+    0.5 N is the repo value.
+- *Contact Is Not Capture: Benchmarking and Learning Stable Acquisition of Free-Floating
+  Objects in Space* — Wang et al., arXiv 2611.37278, 27 Nov 2026. Separates contact,
+  stable retention and target loss. Learned models touch 95.3-97.7% of targets but
+  retain only 80.1-87.8%. Proposes Astro 0, a lightweight actor on a frozen VLA
+  conditioned on observation age and robot state; 87.8% stable retention, +4.61 points
+  over the DynamicVLA + RL Token baseline. 20,000 demonstrations over 20 object groups.
+  Relevance: matches our retention-based judge and our `age` observation; its own
+  baselines are VLA-based, ours is a scripted controller plus residual SAC.
+
+**Perception-in-the-loop RL grasping**
+- *EARL: Eye-on-Hand Reinforcement Learner for Dynamic Grasping with Active Pose
+  Estimation* — Huang, Yu, Jain, 2023. Active pose tracking plus RL on an eye-on-hand
+  arm, grasping moving objects without explicit motion prediction. Closest to our
+  RealSense-on-gripper plan.
+- *6-DoF Closed-Loop Grasping with RL* — Herland, Bach, Misimi, 2024. Eye-in-hand RGB-D,
+  off-policy max-entropy actor-critic, binary reward, domain randomisation; 86% mean
+  zero-shot real success.
+
+**RL for free-floating capture**
+- Beigomi and Zhu, 2024: SAC with tactile sensing for soft capture, pre-grasp, and domain
+  randomisation for pre-capture of moving targets.
+- Zhang et al., 2026: SAC with hindsight replay and control barrier functions for
+  dual-arm on-orbit capture.
+- Lei et al., 2023: image-input capture under unknown dynamics, imitation pre-training.
+
+**Classical and testbed references**
+- Aghili, 2013: optimal pre- and post-grasp planning for a tumbling, drifting free-floater.
+  A candidate baseline for our weak tumble track.
+- Al Ali et al., 2024: 6-DoF hardware-in-the-loop ground testbed with gravity
+  compensation. A model for Phase D.
+- Papadopoulos, Aghili, Ma, 2021: survey of space manipulation and capture dynamics.
+
+**Takeaways for us**
+- Contact is not success: keep the retention judge and report contact, retention and
+  loss separately (we already do).
+- Generalist policies transfer badly to capture; task-specific policies work. This
+  supports a small purpose-built policy over a large pretrained one.
+- Simulation was the setting in the capture papers read; real-hardware validation (our
+  Phases C and D) would be a differentiator.
+
+## 7. Open questions
+- Does ISRO's statement specify the target object(s) and success metric?
+- How will zero-gravity floating be reproduced on real hardware?
+- Syncro 5 control interface (velocity vs position, rate) and RealSense model.
+- Is the 12 s horizon and 0.5 N threshold appropriate for the real task?
+
+## 8. Simulator choice
+MuJoCo + Gymnasium. User recollection (unverified): Isaac Sim and PyBullet could not be
+installed, so MuJoCo was used. Reason and error messages were not recorded; re-test
+before relying on this for Phase B/D.
+
+## 9. How to run
+From `capture_env/` with `../.venv/bin/python`:
+- Baseline: `scripted_baseline.py --track drift --episodes 20`
+- Residual train: `train_residual.py train --zero-init --sparse --steps 300000 --out runs/NAME`
+- Residual eval: `train_residual.py eval --model runs/NAME/final.zip` (add `--zero` for baseline)
+- Note: the shell wraps `grep`; use `command grep` in scripts and watchers.

@@ -1,0 +1,36 @@
+{
+  "params_mm": {
+    "name": "dsub_de9_plug",
+    "flange_w": 30.8,
+    "flange_h": 12.5,
+    "flange_t": 1.0,
+    "shell_top_w": 16.9,
+    "shell_h": 8.4,
+    "shell_len": 7.9,
+    "shell_angle_deg": 10.0,
+    "body_w": 28.0,
+    "body_h": 11.0,
+    "body_len": 14.0
+  },
+  "parts": [
+    "body",
+    "flange",
+    "shell"
+  ],
+  "bbox_min_m": [
+    -0.0154,
+    -0.00625,
+    -0.015
+  ],
+  "bbox_max_m": [
+    0.0154,
+    0.00625,
+    0.0079
+  ],
+  "bbox_size_mm": [
+    30.8,
+    12.5,
+    22.9
+  ],
+  "note": "part volumes overlap slightly; total volume not meaningful"
+}

@@ -1,0 +1,35 @@
+{
+  "params_mm": {
+    "name": "circular_plug",
+    "insert_d": 24.0,
+    "insert_len": 8.0,
+    "nut_d": 36.0,
+    "nut_len": 20.0,
+    "body_d": 30.0,
+    "body_len": 18.0,
+    "back_d": 26.0,
+    "back_len": 22.0
+  },
+  "parts": [
+    "backshell",
+    "body",
+    "insert",
+    "nut"
+  ],
+  "bbox_min_m": [
+    -0.018000000000000002,
+    -0.018000000000000002,
+    -0.06
+  ],
+  "bbox_max_m": [
+    0.018000000000000002,
+    0.018000000000000002,
+    0.008
+  ],
+  "bbox_size_mm": [
+    36.0,
+    36.0,
+    68.0
+  ],
+  "note": "part volumes overlap slightly; total volume not meaningful"
+}
