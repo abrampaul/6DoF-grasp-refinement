@@ -8,8 +8,7 @@ cobot must orient itself (full 6-DoF) to grasp it, rather than the object sittin
 table. Chosen direction: reinforcement learning on the Syncro 5 arm with a RealSense
 camera providing the object pose.
 
-Assumptions to confirm (not in the repo): exact Syncro 5 kinematics/limits, RealSense
-model, gripper type, which target objects ISRO cares about, ISRO's success metric.
+Assumptions to confirm (not in the repo): RealSense model, which target objects ISRO cares about, ISRO's success metric.
 
 ## 2. Approach
 Camera -> 6D pose estimate (noisy, delayed) -> RL policy refines the grasp pose and
@@ -180,13 +179,37 @@ Read from abstracts and search summaries only; full texts not read. Details mark
 ## 7. Open questions
 - Does ISRO's statement specify the target object(s) and success metric?
 - How will zero-gravity floating be reproduced on real hardware?
-- Syncro 5 control interface (velocity vs position, rate) and RealSense model.
+- Syncro 5 command rate, and RealSense model. (The driver has a velocity controller.)
+- (Settled 2026-12-14: use the vendor default gripper, Feetech two-finger.)
 - Is the 12 s horizon and 0.5 N threshold appropriate for the real task?
 
-## 8. Simulator choice
-MuJoCo + Gymnasium. User recollection (unverified): Isaac Sim and PyBullet could not be
-installed, so MuJoCo was used. Reason and error messages were not recorded; re-test
-before relying on this for Phase B/D.
+## 8. Simulator and robot model
+**Switching to Isaac Sim** (decided 2026-12-14). The MuJoCo env stays as the reference
+baseline. AstroBench also uses Isaac Sim / Isaac Lab, so results become easier to compare.
+
+Simulator (desktop: RTX 5060 Ti 16 GB, driver 580.196.07, Ubuntu 24.04):
+- Isaac Sim 6.2.0 in `~/isaac-sim-6.2.0`; Isaac Lab v3.0.0 (install in progress) in `~/IsaacLab` (the release that
+  targets 6.2). Older Isaac Sim 5.1.0 is still in `~/isaac-sim`.
+- Zero-gravity GPU test passed on both: 0.02 m/s for 2 s moved exactly 0.04 m.
+
+Robot: **Addverb Syncro 5**, https://github.com/HumanoidAddverb/Syncro_5 (checked at 4e9a0a2).
+- It is NOT HEAL. `heal.urdf` in older copies of the vendor workspace is a different arm.
+- `robots/syncro5/build_urdf.py` builds a plain URDF from a clone in `~/Syncro_5`. No licence is
+  declared, so vendor files stay out of this repo (`robots/*/generated/` is git-ignored).
+- The vendor URDF has generic limits (+-3 rad, 3 rad/s). The script applies the robot-side values
+  from `robot_config_info.h`: J1 +-3.1, J2 -1.5..1.7, J3 -1.5..3.3, J4 +-2.9, J5 +-1.5,
+  J6 +-6.26 rad, 60 Nm. The ROS driver rejects velocity commands above **0.5 rad/s**.
+- Gripper: Addverb two-finger (vendor config `gripper_type: 5`, Feetech), one driven joint,
+  -1.1 open to 0.28 closed, other finger joints mimic it. FT sensor off in the vendor config.
+- Addverb also publishes Isaac USDs (https://github.com/HumanoidAddverb/syncro_isaac_sim, no
+  licence). Arm masses and limits match the URDF. Its gripper is a full closed-loop linkage; we
+  use the URDF mimic version because it is simpler to run in parallel.
+- Import test (Isaac Sim 5.1, not yet 6.2): 14 DoF, arm holds. The gripper swung for seconds at
+  part-closed targets because the 5.1 URDF importer creates **acceleration** drives. With a
+  **force** drive (kp 20, kd 1, armature 0.005, rigid mimic joints: natural frequency 0) it
+  reaches -1.1, -0.5, 0.0 and 0.2 with no visible error or ripple. Grasping not tested.
+- Consequences: the placeholder allowed 1 rad/s, so home pose, spawn range, grasp offsets and
+  the scripted baseline must be redone, and the 12 s horizon may be tight at 0.5 rad/s.
 
 ## 9. How to run
 From `capture_env/` with `../.venv/bin/python`:
