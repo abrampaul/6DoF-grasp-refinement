@@ -111,8 +111,32 @@ Read from abstracts and search summaries only; full texts not read. Details mark
     (no number found); ours is |object| > 1.3 m from the tool.
   - Not found in repo files read: policy action space, observation contents, camera
     latency, spawn distribution, simulator, baseline results.
-  - The earlier "paper used ~0.2 N" comment in our code is not supported by the repo;
-    0.5 N is the repo value.
+  - The "paper used ~0.2 N" comment in our code IS supported: see the paper check below
+    (0.2 N in the paper's experiments, 0.5 N in the repo's draft protocol).
+
+  Paper check (full PDF read, Appendix A, 2026-12-14):
+  - Experiments' native capture predicate: gripper closure above 0.05 rad, contact on
+    both fingers above 0.2 N, opposing forces, contact geometry consistent with object
+    and fingers, fresh contact data, and a confirmation window limiting relative
+    displacement to 10 mm and rotation to 0.2 rad. pi0.5 version: 1 s window (16 samples
+    at 15 Hz), no relative-velocity threshold. ACT version: 15 consecutive samples with
+    speed gates of 0.05 m/s and 1 rad/s.
+  - Success there = predicate satisfied at least once within the budget. It is NOT "still
+    held at the end". Our strict end-of-episode rule follows the repo's `protocol.py`
+    scorer, not the paper's experiments. Report which one we use.
+  - Setup: Isaac Sim / Isaac Lab, GPU PhysX, RTX 4090; fixed-base Franka Panda with a
+    Robotiq 2F-85; zero gravity; physics 120 Hz, control 15 Hz; absolute joint-position
+    actions plus a binary gripper; external + wrist RGB 640x480 resized to 224x224.
+    Horizons: 25 s (pi0.5), 20 s (ACT); the released planner spec says 12 s.
+  - Experiments used much gentler motion than the catalog tracks: 0.006 m/s along world
+    x and 0.08 rad/s about world z. Our tracks use the catalog values.
+  - Results: pi0.5 6/400 overall (2/200 static, 4/200 moving); ACT 14/20 (8/10 static,
+    6/10 moving), on one cube at ten development positions, not a held-out test.
+  - Discussion: pi0.5 runs 15 actions (1 s) open-loop before re-observing, which may hurt
+    moving targets; paper proposes a within-policy scheduling test. Spawn distribution
+    and camera mount not stated in the text read.
+  - Implication: simulator choice matters for comparison. The benchmark ran in Isaac Sim
+    (see section 8); we use MuJoCo, so numbers are not directly comparable.
 - *Contact Is Not Capture: Benchmarking and Learning Stable Acquisition of Free-Floating
   Objects in Space* — Wang et al., arXiv 2611.37278, 27 Nov 2026. Separates contact,
   stable retention and target loss. Learned models touch 95.3-97.7% of targets but
