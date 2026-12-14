@@ -44,6 +44,18 @@ Findings so far: grasp choice must account for travel distance; the residual mus
 at zero and must not control the gripper; shaped distance reward degraded a good baseline.
 Untested: which of gripper-mask vs sparse-reward fixed the collapse (changed together).
 
+## 4b. Paused 2026-12-14 — resume here
+- Both 300k residual runs were stopped before finishing, so neither has final results:
+  `runs/res_zero_300k` (old lenient judge, stopped at about 75%) and
+  `runs/res_strict_300k` (strict judge, stopped early). No `final.zip` in either.
+- Judge is now strict (stable at final step, closed, drift check); baseline under it:
+  static 12/20, drift 14/20, tumble 9/20 (20 episodes, seed offset 10000).
+- Next: rerun `train_residual.py train --steps 300000 --zero-init --sparse --episodes 30
+  --out runs/res_strict_300k` (delete the partial folder first), then compare with
+  `eval --zero`. Optional: check GPU/driver for an Isaac Sim install test.
+- Not yet done: gripper-mask vs sparse-reward ablation, no-contact failure diagnosis,
+  tumble improvement.
+
 ## 5. Roadmap
 **Phase A — finish sim baseline (now)**
 - Evaluate 300k residual vs baseline on identical seeds, 30 episodes/track.
