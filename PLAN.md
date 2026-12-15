@@ -8,7 +8,11 @@ cobot must orient itself (full 6-DoF) to grasp it, rather than the object sittin
 table. Chosen direction: reinforcement learning on the Syncro 5 arm with a RealSense
 camera providing the object pose.
 
-Assumptions to confirm (not in the repo): RealSense model, which target objects ISRO cares about, ISRO's success metric.
+Camera (confirmed 2026-12-15): RealSense D435i, eye-to-hand (fixed in the scene). Perception plan: CAD-based
+pose estimator (FoundationPose-style) plus a filter for velocity and latency. Expect the arm and gripper to
+block the view in the final approach. Current focus: simulation only.
+
+Assumptions to confirm (not in the repo): which target objects ISRO cares about, ISRO's success metric.
 
 ## 2. Approach
 Camera -> 6D pose estimate (noisy, delayed) -> RL policy refines the grasp pose and
@@ -69,6 +73,77 @@ Next steps, in order:
    approach reward, per-track residuals, and saving checkpoints during the run.
 3. Isaac Sim test on the 5060 Ti PC (see section 8); 3050 laptop is likely too small.
 4. Syncro 5 model (URDF/CAD) still needed; arm is a placeholder.
+
+## 4c. Isaac Sim port (updated 2026-12-15), resume here
+Replaces the MuJoCo "next steps" in 4b. Code in `isaac_env/` (run scripts with `./run.sh`).
+Build order: `robots/syncro5/build_urdf.py` (needs ROS `xacro`), then `isaac_env/build_assets.py`.
+
+Working: Isaac Lab 3.0.0 + Isaac Sim 6.2 (cartpole trained); object speeds match all four tracks;
+arm velocity control; gripper tracks without ripple; Jacobian matches measured motion. In a
+4-copy trace, hand-placed D-subs stayed put when gripped (about 9 N per finger, rear and side).
+
+Done 2026-12-15:
+1. Contact sensors on `link_2` read about 9 N per finger.
+2. Pad measured from the convex-hull collision mesh: near closed, its inner face spans z 153.5-201 mm
+   on `gripper_base_link` (22 mm wide) and barely moves with the opening. `TCP_OFFSET` is now the pad
+   centre, 0.177 m (0.150 was 3.5 mm behind the pad).
+3. PhysX reports a steady phantom velocity (up to 19 mm/s, 1-2 rad/s) for an object held still in
+   the fingers; more velocity iterations make it worse. The judge (`rel_lin`, `rel_ang`) and the
+   object-velocity observations now come from pose differences over each control step. With that,
+   `check_physics.py`: 28/32 hand-placed grasps hold through close and shake; all rear grasps hold.
+   Side grasps 26 mm off-centre fail: only the pad tip reaches the flange corner and flicks the
+   part away (real impact, missed by the object sensor because it reads only the last substep).
+4. Baseline ported (`scripted_baseline.py`, batched, one episode per env, both grasp sets).
+   256 envs, seed 0, D-sub:
+
+   | Track | fan90, nearest | side, nearest |
+   |---|---|---|
+   | static | 28% (19/67) | 22% (15/67) |
+   | drift | 28% (20/71) | 25% (18/71) |
+   | tumble | 3% (2/61) | 5% (3/61) |
+   | fast_tumble | 0% (0/57) | 0% (0/57) |
+
+   Nearly all failures are reaching: no contact, still in approach at the 12 s timeout. Once the
+   gripper closes, static/drift succeed almost every time. Tumble losses are knocks (no velocity
+   feed-forward). This is far below MuJoCo (80%), which used a placeholder arm.
+
+Reach study redone with TCP 0.177 (HOME kept, still best of the new search): nearest choice 27%
+(side) / 23% (fan90), path-planned choice over fan90 61% (was 65%). Failures there are self-collision
+and joint limits. Isaac runs with `enabled_self_collisions=False`, so self-collision paths pass in sim.
+
+Self-collision along the baseline runs (`self_collision_check.py`, kinematic, real meshes, every 2nd step):
+31% (fan90) / 38% (side) of episodes self-collide, but only 3/41 and 3/36 of the successes do.
+Clean success: static 18/67, drift 18/71 (fan90). Collisions start about 1 s in: the wrist
+(Link_4/5/6) is driven into the base and Link_1 while the arm turns toward a far-side grasp.
+Convex hulls (as PhysX uses) are pessimistic: HOME Link_2/Link_4 clearance is 22 mm with hulls and 65 mm with meshes.
+So physical self-collision barely changes the baseline numbers. The rollout grasp choice must avoid it, and RL needs it
+judged (a judge flag or a termination), or a policy will learn moves the real arm cannot make.
+
+Grasp choice by rollout (done 2026-12-15, `--select rollout`, `grasp_planner.py`): simulates the same
+controller kinematically for all 18 fan90 candidates at once (object moving at its current velocity),
+rejects paths with self-collision (real meshes), keeps the first to close within 9.5 s. 1 s for 256 envs.
+Predicted close times match physics (median error 0.00 s, max 0.32 s). 256 envs, seed 0:
+
+| Track | nearest | rollout | rollout, no self-collision |
+|---|---|---|---|
+| static | 28% | 75% | 69% (46/67) |
+| drift | 28% | 65% | 62% (44/71) |
+| tumble | 3% | 15% | 13% (8/61) |
+| fast_tumble | 0% | 2% | 2% (1/57) |
+
+A clean path was found for 116/256 envs; 101 of those succeeded. Most remaining failures have no clean
+path within budget (the fallback then follows the fastest path, which may self-collide).
+
+NEXT, in order:
+1. Tumble: velocity feed-forward in the controller (track the moving grasp, not chase it), then replan.
+2. Envs with no clean plan: replan periodically (a drifting target may come into reach), and hold
+   still instead of following a colliding fallback.
+3. Self-collision flag in the judge (or termination) before any RL.
+4. Then the residual policy.
+
+Pitfalls found: importer fixed base breaks in cloned envs (use `fix_root_link=True`); PhysX
+Jacobian has no row for the fixed base (body index - 1); drive only `gripper_finger_joint`;
+use `physics=isaacsim_physx` with Isaac Lab's train script. Camera delay is not ported yet.
 
 ## 5. Roadmap
 **Phase A — finish sim baseline (now)**
@@ -194,7 +269,7 @@ Read from abstracts and search summaries only; full texts not read. Details mark
 ## 7. Open questions
 - Does ISRO's statement specify the target object(s) and success metric?
 - How will zero-gravity floating be reproduced on real hardware?
-- Syncro 5 command rate, and RealSense model. (The driver has a velocity controller.)
+- Syncro 5 command rate. (The driver has a velocity controller.)
 - (Settled 2026-12-14: use the vendor default gripper, Feetech two-finger.)
 - Is the 12 s horizon and 0.5 N threshold appropriate for the real task?
 
