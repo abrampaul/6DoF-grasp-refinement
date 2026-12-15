@@ -2,3 +2,6 @@
 __pycache__/
 *.pyc
 capture_env/runs/
+robots/*/generated/
+isaac_env/generated/
+isaac_env/logs/
