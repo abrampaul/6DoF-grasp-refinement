@@ -25,24 +25,50 @@ def axis_angle_to_matrix(r):
     return I + torch.sin(th) * K + (1 - torch.cos(th)) * K @ K
 
 
-class Controller:
-    """Resolved-rate control: approach a standoff behind the grasp, advance, then close (as in MuJoCo)."""
+def priority_limit(a, b, m):
+    """Joint velocities a + s*b with |.| <= m per joint: a (translation) scaled down only if it alone
+    exceeds the limit, then the largest s in [0, 1] for b (rotation)."""
+    a = a * (m / a.abs().amax(-1, keepdim=True).clamp_min(m))
+    inf = torch.full_like(b, float("inf"))
+    safe = torch.where(b == 0, torch.ones_like(b), b)
+    hi = torch.where(b > 0, (m - a) / safe, torch.where(b < 0, (-m - a) / safe, inf))
+    s = hi.amin(-1, keepdim=True).clamp(0.0, 1.0)
+    return a + s * b
 
-    def __init__(self, max_qd, standoff=0.10, kp_pos=4.0, kp_rot=3.0, damping=0.05, vmax=0.4):
+
+class Controller:
+    """Resolved-rate control: approach a standoff behind the grasp, advance, then close (as in MuJoCo).
+
+    ff: add the velocity of the (moving) goal, from the object's linear and angular velocity.
+    limit: "clamp" clips each joint (the env's own limit; distorts the motion when saturated);
+           "priority" gives translation the joint-speed budget first and rotation what is left.
+    """
+
+    def __init__(self, max_qd, standoff=0.10, kp_pos=4.0, kp_rot=3.0, damping=0.05, vmax=0.4,
+                 ff=False, limit="clamp"):
         self.max_qd, self.standoff = max_qd, standoff
         self.kp_pos, self.kp_rot, self.damping, self.vmax = kp_pos, kp_rot, damping, vmax
+        self.ff, self.limit = ff, limit
 
-    def __call__(self, tp, tR, J, gp, gR, phase):
-        """Returns joint velocities (clamped per joint, as the env does) and the updated phase."""
+    def __call__(self, tp, tR, J, gp, gR, phase, obj=None):
+        """obj: (link position, linear velocity of that point, angular velocity), all world frame; used with ff.
+        Returns joint velocities within the limit, and the updated phase."""
         goal = torch.where((phase == APPROACH)[:, None], gp - self.standoff * gR[:, :, 2], gp)
         phase = torch.where((phase == APPROACH) & ((tp - goal).norm(dim=-1) < 0.015), ADVANCE, phase)
         phase = torch.where((phase == ADVANCE) & ((tp - gp).norm(dim=-1) < 0.006), CLOSE, phase)
         v = self.kp_pos * (goal - tp)
         v = v * (self.vmax / v.norm(dim=-1, keepdim=True).clamp_min(self.vmax))
         w = self.kp_rot * 0.5 * torch.cross(tR, gR, dim=1).sum(-1)    # sum_i tR[:, i] x gR[:, i]
+        if self.ff and obj is not None:
+            op, ov, ow = obj
+            v = v + ov + torch.cross(ow, goal - op, dim=-1)             # velocity of the goal point (rigid on the object)
+            w = w + ow
         A = J @ J.mT + self.damping ** 2 * torch.eye(6, dtype=J.dtype, device=J.device)
-        qd = (J.mT @ torch.linalg.solve(A, torch.cat([v, w], -1).unsqueeze(-1))).squeeze(-1)
-        return qd.clamp(-self.max_qd, self.max_qd), phase
+        pinv = lambda x: (J.mT @ torch.linalg.solve(A, x.unsqueeze(-1))).squeeze(-1)
+        z = torch.zeros_like(v)
+        if self.limit == "priority":
+            return priority_limit(pinv(torch.cat([v, z], -1)), pinv(torch.cat([z, w], -1)), self.max_qd), phase
+        return pinv(torch.cat([v, w], -1)).clamp(-self.max_qd, self.max_qd), phase
 
 
 class RolloutPlanner:
@@ -82,10 +108,11 @@ class RolloutPlanner:
         for s in range(self.steps):
             t = s * self.dt
             Rt = axis_angle_to_matrix(w * t) @ oR
-            opt = com0 + v * t - Rt @ c
+            comt = com0 + v * t
+            opt = comt - Rt @ c
             gp, gR = opt + Rt @ pos, Rt @ G
             tp, tR, J = fk_jac(q, self.tcp_off.to(dev))
-            qd, phase = self.ctrl(tp, tR, J, gp, gR, phase)
+            qd, phase = self.ctrl(tp, tR, J, gp, gR, phase, (opt, v + torch.cross(w, opt - comt, dim=-1), w))
             t_close = torch.where((phase == CLOSE) & t_close.isinf(), torch.tensor(t, dtype=torch.float64, device=dev), t_close)
             if not t_close.isinf().any():
                 break

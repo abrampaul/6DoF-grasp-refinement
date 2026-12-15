@@ -134,12 +134,41 @@ Predicted close times match physics (median error 0.00 s, max 0.32 s). 256 envs,
 A clean path was found for 116/256 envs; 101 of those succeeded. Most remaining failures have no clean
 path within budget (the fallback then follows the fastest path, which may self-collide).
 
+Tumble work (2026-12-15, branch `tumble-feedforward`):
+- Physical limit: with every joint at <= 0.5 rad/s, the gripper can rotate in place (about the pad
+  centre) at a median of only ~0.2 rad/s (10% of axes reach 0.5, none reach 1.0). The grasp point
+  itself moves at only ~3 cm/s. So the gripper cannot follow the part's rotation on tumble (0.5 rad/s)
+  in most directions, and never on fast_tumble (1.0 rad/s).
+- Added to the controller: `--ff` (feed forward the moving goal's velocity), `--limit priority`
+  (translation gets the joint-speed budget first, rotation what is left), `--hold` (stop the arm once
+  both fingers grip). The rollout planner simulates the same options.
+- The judge accepts badly oriented grips: priority limiting raised judged success to 85% while most
+  grips closed across the wrong axis or through the mating face. `scripted_baseline.py` now also
+  reports grip quality: pinch axis vs connector Y (the 11 mm thickness), and approach from the front.
+  Well-aligned success = judged success + pinch within 10 deg + not through the front.
+
+| Track | rollout | + ff + hold | + ff + hold + priority |
+|---|---|---|---|
+| static | 47/67 | 47/67 | 25/67 |
+| drift | 42/71 | 46/71 | 26/71 |
+| tumble | 6/61 | 9/61 | 16/61 |
+| fast_tumble | 0/57 | 6/57 | 10/57 |
+| all (judged success) | 37.1% (41.4%) | 42.2% (46.5%) | 30.1% (84.8%) |
+
+  Best well-aligned config: `--select rollout --ff --hold` (clip-per-joint limit).
+
+Decided 2026-12-15: report both judges. The env sets `success` (AstroBench-style, kept for comparison)
+and `success_aligned` (same, plus pinch within 10 deg of the connector's pinch axis and not through
+the mating face; `PINCH_AXIS`, `MAX_PINCH_DEG`, `MIN_REAR` in `capture_env.py`). Aligned success is the
+headline number and the training target (`reward_aligned = True`).
+
 NEXT, in order:
-1. Tumble: velocity feed-forward in the controller (track the moving grasp, not chase it), then replan.
-2. Envs with no clean plan: replan periodically (a drifting target may come into reach), and hold
-   still instead of following a colliding fallback.
-3. Self-collision flag in the judge (or termination) before any RL.
-4. Then the residual policy.
+1. Tumble: target the continuous family of valid grasps (any approach around the pinch axis, and the
+   180 deg flip) instead of one fixed frame, so the free rotation absorbs part of the tumble; and
+   intercept (aim at the predicted grasp pose at arrival) rather than chase. Pre-closing the fingers
+   to just wider than the part would also shorten the ~0.9 s close.
+2. Envs with no clean plan: replan periodically; hold still instead of a colliding fallback.
+3. Self-collision flag in the judge before any RL; then the residual policy.
 
 Pitfalls found: importer fixed base breaks in cloned envs (use `fix_root_link=True`); PhysX
 Jacobian has no row for the fixed base (body index - 1); drive only `gripper_finger_joint`;

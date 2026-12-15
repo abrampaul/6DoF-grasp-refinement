@@ -48,6 +48,12 @@ MIN_FORCE_N, HOLD_S = 0.5, 1.0
 MAX_REL_LIN, MAX_REL_ANG = 0.02, 0.2
 MAX_DRIFT_M, MAX_DRIFT_RAD = 0.01, 0.1
 MIN_CLOSED = 0.1
+# Second judge, grip alignment (not in AstroBench): the held grip must close the fingers (hand x) across
+# the connector's pinch axis, and must not come in through the mating face (hand z . connector +Z).
+# Both are reported: `success` (AstroBench-style, comparable) and `success_aligned` (what we optimise).
+PINCH_AXIS = {"dsub_de9_plug": 1}   # connector-frame axis the fingers must pinch: Y, the 11 mm thickness
+MAX_PINCH_DEG = 10.0
+MIN_REAR = -0.1                     # cos of the approach vs connector +Z; below this the grip is through the front
 
 # Grasps in the connector frame (origin = mating-face centre, +Z = mating direction).
 # pos: where the pad centre (TCP) goes; each candidate is (approach = tool +z, pinch = tool +x,
@@ -127,6 +133,8 @@ class CaptureEnvCfg(DirectRLEnvCfg):
     spawn_lateral = 0.08
     spawn_ahead = (0.12, 0.28)     # metres in front of the fingertips
     grip_speed = 1.5               # rad/s, rate limit on the gripper target
+    connector = "dsub_de9_plug"    # only the D-sub asset is wired into the scene so far
+    reward_aligned = True          # reward the aligned judge (success_aligned), not the AstroBench-style one
 
 
 def rot6d(R):
@@ -165,6 +173,8 @@ class CaptureEnv(DirectRLEnv):
         self.final_contact = torch.zeros(n, dtype=torch.bool, device=dev)  # ever_contact of the last finished episode
         self.track = torch.zeros(n, dtype=torch.long, device=dev)
         self.success = torch.zeros(n, dtype=torch.bool, device=dev)
+        self.success_aligned = torch.zeros(n, dtype=torch.bool, device=dev)
+        self.rel_R = torch.eye(3, device=dev).repeat(n, 1, 1)  # object rotation in the grasp frame, last step
         self.lost = torch.zeros(n, dtype=torch.bool, device=dev)
         self.track_speed = torch.tensor([TRACKS[t] for t in self.cfg.tracks], device=dev)
         # object velocity and grip-relative motion come from pose differences over each control step:
@@ -263,11 +273,21 @@ class CaptureEnv(DirectRLEnv):
         timeout = self.episode_length_buf >= self.max_episode_length - 1
         self.held = self.hold >= HOLD_S - 1e-6
         self.success = self.held & timeout
+        self.rel_R = rR
+        self.success_aligned = self.success & self.grip_aligned(rR)
         self.lost = (op - self.scene.env_origins).norm(dim=-1) > 1.3
         return self.lost, timeout
 
+    def grip_aligned(self, rR):
+        """rR: object rotation in the grasp frame -> True where the grip pinches the right axis, not from the front."""
+        ax = PINCH_AXIS[self.cfg.connector]
+        pinch_ok = rR[:, 0, ax].abs() >= math.cos(math.radians(MAX_PINCH_DEG))
+        return pinch_ok & (rR[:, 2, 2] >= MIN_REAR)
+
     def _get_rewards(self):  # sparse; same terms as the MuJoCo env with shaped=False
-        return self.success.float() + 0.02 * self.held.float() - 0.5 * self.lost.float()
+        ok = self.success_aligned if self.cfg.reward_aligned else self.success
+        held = self.held & self.grip_aligned(self.rel_R) if self.cfg.reward_aligned else self.held
+        return ok.float() + 0.02 * held.float() - 0.5 * self.lost.float()
 
     def _get_observations(self):
         p, R, v, w = self.tcp_state()
